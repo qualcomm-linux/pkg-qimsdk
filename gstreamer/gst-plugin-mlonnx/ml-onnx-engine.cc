@@ -68,7 +68,7 @@
     GST_ML_ONNX_OPTIMIZATION_LEVEL_ENABLE_EXTENDED
 #define DEFAULT_OPT_HTP_PERFORMANCE_MODE \
     GST_ML_ONNX_HTP_PERFORMANCE_MODE_DEFAULT
-
+#define DEFAULT_HTP_PERF_MODE "default"
 #define GET_OPT_MODEL(s) get_opt_string (s, GST_ML_ONNX_ENGINE_OPT_MODEL)
 #define GET_OPT_EXECUTION_PROVIDER(s) get_opt_enum (s, \
     GST_ML_ONNX_ENGINE_OPT_EXECUTION_PROVIDER, \
@@ -160,26 +160,32 @@ gst_ml_onnx_htp_performance_mode_get_type (void)
     { GST_ML_ONNX_HTP_PERFORMANCE_MODE_DEFAULT,
         "Default performance mode", "default"
     },
-    { GST_ML_ONNX_HTP_PERFORMANCE_MODE_BURST,
-        "Burst (maximum) performance", "burst"
+    { GST_ML_ONNX_HTP_PERFORMANCE_MODE_EXTREME_POWER,
+        "Extreme power saver", "extreme-power"
     },
-    { GST_ML_ONNX_HTP_PERFORMANCE_MODE_BALANCED,
-        "Balanced performance/power", "balanced"
+    { GST_ML_ONNX_HTP_PERFORMANCE_MODE_LOW_POWER,
+        "Low power saver", "low-power"
+    },
+    { GST_ML_ONNX_HTP_PERFORMANCE_MODE_POWER_SAVER,
+        "Power saver", "power-saver"
+    },
+    { GST_ML_ONNX_HTP_PERFORMANCE_MODE_HIGH_POWER_SAVER,
+        "High power saver", "high-power-saver"
     },
     { GST_ML_ONNX_HTP_PERFORMANCE_MODE_LOW_BALANCED,
         "Low balanced performance", "low-balanced"
     },
+    { GST_ML_ONNX_HTP_PERFORMANCE_MODE_BALANCED,
+        "Balanced performance/power", "balanced"
+    },
     { GST_ML_ONNX_HTP_PERFORMANCE_MODE_HIGH_PERFORMANCE,
         "High performance", "high-performance"
     },
-    { GST_ML_ONNX_HTP_PERFORMANCE_MODE_EXTREME_POWER,
-        "Extreme power performance", "extreme-power"
-    },
-    { GST_ML_ONNX_HTP_PERFORMANCE_MODE_LOW_POWER,
-        "Low power mode", "low-power"
-    },
     { GST_ML_ONNX_HTP_PERFORMANCE_MODE_SUSTAINED_HIGH_PERFORMANCE,
         "Sustained high performance", "sustained-high-performance"
+    },
+    { GST_ML_ONNX_HTP_PERFORMANCE_MODE_BURST,
+        "Burst (maximum) performance", "burst"
     },
     {0, NULL, NULL},
   };
@@ -188,6 +194,79 @@ gst_ml_onnx_htp_performance_mode_get_type (void)
     gtype = g_enum_register_static ("GstMLOnnxHtpPerformanceMode", variants);
 
   return gtype;
+}
+
+// Map the deprecated htp-performance-mode enum to a QNN EP mode name.
+static const gchar *
+gst_ml_onnx_htp_performance_mode_to_string (gint mode)
+{
+  switch (mode) {
+    case GST_ML_ONNX_HTP_PERFORMANCE_MODE_BURST:
+      return "burst";
+    case GST_ML_ONNX_HTP_PERFORMANCE_MODE_BALANCED:
+      return "balanced";
+    case GST_ML_ONNX_HTP_PERFORMANCE_MODE_LOW_BALANCED:
+      return "low_balanced";
+    case GST_ML_ONNX_HTP_PERFORMANCE_MODE_HIGH_PERFORMANCE:
+      return "high_performance";
+    case GST_ML_ONNX_HTP_PERFORMANCE_MODE_EXTREME_POWER:
+      return "extreme_power_saver";
+    case GST_ML_ONNX_HTP_PERFORMANCE_MODE_LOW_POWER:
+      return "low_power_saver";
+    case GST_ML_ONNX_HTP_PERFORMANCE_MODE_SUSTAINED_HIGH_PERFORMANCE:
+      return "sustained_high_performance";
+    case GST_ML_ONNX_HTP_PERFORMANCE_MODE_HIGH_POWER_SAVER:
+      return "high_power_saver";
+    case GST_ML_ONNX_HTP_PERFORMANCE_MODE_POWER_SAVER:
+      return "power_saver";
+    case GST_ML_ONNX_HTP_PERFORMANCE_MODE_DEFAULT:
+    default:
+      return DEFAULT_HTP_PERF_MODE;
+  }
+}
+
+// Resolve the HTP perf-mode from backend options, using 'fallback' when the
+// backend options do not specify one.
+static void
+gst_ml_onnx_parse_htp_perf_mode (const GstStructure *backend_options,
+    const gchar *fallback, const gchar **mode)
+{
+  const GValue *value = NULL;
+  GEnumClass *klass = NULL;
+  GEnumValue *evalue = NULL;
+
+  *mode = fallback;
+
+  if ((NULL == backend_options) ||
+      !gst_structure_has_name (backend_options, "htp") ||
+      !gst_structure_has_field (backend_options, "perf-mode"))
+    return;
+
+  value = gst_structure_get_value (backend_options, "perf-mode");
+  klass = G_ENUM_CLASS (g_type_class_ref (GST_TYPE_ML_ONNX_HTP_PERFORMANCE_MODE));
+
+  if (G_VALUE_HOLDS_STRING (value)) {
+    const gchar *name = g_value_get_string (value);
+
+    if (name != NULL)
+      evalue = g_enum_get_value_by_nick (klass, name);
+
+    if (evalue == NULL)
+      GST_WARNING ("Unknown HTP perf-mode name '%s'!", GST_STR_NULL (name));
+  } else if (G_VALUE_HOLDS_INT (value) || G_VALUE_HOLDS_UINT (value)) {
+    gint numeric = G_VALUE_HOLDS_UINT (value) ?
+        (gint) g_value_get_uint (value) : g_value_get_int (value);
+
+    if ((evalue = g_enum_get_value (klass, numeric)) == NULL)
+      GST_WARNING ("HTP perf-mode value %d out of range!", numeric);
+  } else {
+    GST_WARNING ("HTP perf-mode must be a string name or an integer value!");
+  }
+
+  if (evalue != NULL)
+    *mode = gst_ml_onnx_htp_performance_mode_to_string (evalue->value);
+
+  g_type_class_unref (klass);
 }
 
 GType
@@ -462,7 +541,7 @@ gst_ml_onnx_convert_to_float (GstMLFrame *mlframe, guint idx, void *tensor_data,
 
   output = reinterpret_cast<float *>(GST_ML_FRAME_BLOCK_DATA (mlframe, idx));
   n_elements = gst_ml_info_tensor_size (&(mlframe->info), idx);
-  n_elements /= gst_ml_type_get_size (mlframe->info.type);
+  n_elements /= gst_ml_type_get_size (GST_ML_INFO_TENSOR_TYPE (&(mlframe->info), idx));
 
   // Check if we need to convert from NCHW to NHWC (4D tensor)
   if (num_dims == 4) {
@@ -586,6 +665,7 @@ gst_ml_onnx_engine_new (GstStructure * settings)
   OrtSessionOptions *session_options = NULL;
   guint n_threads = 1;
   gint execution_provider, optimization_level;
+  gboolean any_non_float = FALSE;
 
   engine = g_slice_new0 (GstMLOnnxEngine);
   g_return_val_if_fail (engine != NULL, NULL);
@@ -749,44 +829,29 @@ gst_ml_onnx_engine_new (GstStructure * settings)
         return NULL;
       }
 
-      gint htp_perf_mode_enum =
-          GET_OPT_QNN_HTP_PERFORMANCE_MODE (engine->settings);
-      const char *htp_perf_mode_str = NULL;
-      switch (htp_perf_mode_enum) {
-        case GST_ML_ONNX_HTP_PERFORMANCE_MODE_BURST:
-          htp_perf_mode_str = "burst";
-          break;
-        case GST_ML_ONNX_HTP_PERFORMANCE_MODE_BALANCED:
-          htp_perf_mode_str = "balanced";
-          break;
-        case GST_ML_ONNX_HTP_PERFORMANCE_MODE_LOW_BALANCED:
-          htp_perf_mode_str = "low_balanced";
-          break;
-        case GST_ML_ONNX_HTP_PERFORMANCE_MODE_HIGH_PERFORMANCE:
-          htp_perf_mode_str = "high_performance";
-          break;
-        case GST_ML_ONNX_HTP_PERFORMANCE_MODE_EXTREME_POWER:
-          htp_perf_mode_str = "extreme_power";
-          break;
-        case GST_ML_ONNX_HTP_PERFORMANCE_MODE_LOW_POWER:
-          htp_perf_mode_str = "low_power";
-          break;
-        case GST_ML_ONNX_HTP_PERFORMANCE_MODE_SUSTAINED_HIGH_PERFORMANCE:
-          htp_perf_mode_str = "sustained_high_performance";
-          break;
-        case GST_ML_ONNX_HTP_PERFORMANCE_MODE_DEFAULT:
-        default:
-          htp_perf_mode_str = "default";
-          break;
-      }
+      GstStructure *backend_options = NULL;
+      const gchar *htpmode = NULL;
+
+      // Deprecated htp-performance-mode, overridden by backend-options.
+      // Resolves to "default" when neither of them is set.
+      const gchar *legacymode =
+          gst_ml_onnx_htp_performance_mode_to_string (
+              GET_OPT_QNN_HTP_PERFORMANCE_MODE (engine->settings));
+
+      gst_structure_get (engine->settings, GST_ML_ONNX_ENGINE_OPT_BACKEND_OPTIONS,
+          GST_TYPE_STRUCTURE, &backend_options, NULL);
+
+      gst_ml_onnx_parse_htp_perf_mode (backend_options, legacymode, &htpmode);
+
+      g_clear_pointer (&backend_options, gst_structure_free);
 
       const char* qnn_option_keys[] = {
           "backend_path", "htp_performance_mode"};
       const char* qnn_option_vals[] = {
-          backend_path, htp_perf_mode_str};
+          backend_path, htpmode};
 
       GST_INFO ("QNN backend path: %s, HTP performance mode: %s",
-          backend_path, htp_perf_mode_str);
+          backend_path, htpmode);
 
       // Attach the QNN EP to the session options using the new V2 API.
       status = api->SessionOptionsAppendExecutionProvider_V2 (
@@ -905,15 +970,18 @@ gst_ml_onnx_engine_new (GstStructure * settings)
       return NULL;
     }
 
-    if (i == 0) {
-      engine->ininfo->type = onnx_to_ml_type (engine->elem_type[i]);
-      if (engine->ininfo->type == GST_ML_TYPE_UNKNOWN) {
-        GST_ERROR ("Input ML type unknown!");
-        api->ReleaseTypeInfo (type_info);
-        gst_ml_onnx_engine_free (engine);
-        return NULL;
-      }
+    GST_ML_INFO_TENSOR_TYPE (engine->ininfo, i) =
+        onnx_to_ml_type (engine->elem_type[i]);
+
+    if (GST_ML_INFO_TENSOR_TYPE (engine->ininfo, i) == GST_ML_TYPE_UNKNOWN) {
+      GST_ERROR ("Input tensor %zu ML type unknown!", i);
+      api->ReleaseTypeInfo (type_info);
+      gst_ml_onnx_engine_free (engine);
+      return NULL;
     }
+
+    GST_DEBUG ("Input tensor[%zu] type: %s", i, gst_ml_type_to_string (
+        GST_ML_INFO_TENSOR_TYPE (engine->ininfo, i)));
 
     size_t num_dims;
     status = api->GetDimensionsCount (tensor_info, &num_dims);
@@ -946,9 +1014,6 @@ gst_ml_onnx_engine_new (GstStructure * settings)
 
     api->ReleaseTypeInfo (type_info);
   }
-
-  GST_DEBUG ("Input tensors type: %s",
-      gst_ml_type_to_string (engine->ininfo->type));
 
   // Get output names and info
   engine->output_names = g_new0 (char *, engine->n_outputs);
@@ -996,15 +1061,21 @@ gst_ml_onnx_engine_new (GstStructure * settings)
       return NULL;
     }
 
-    if (i == 0) {
-      engine->outinfo->type = onnx_to_ml_type (elem_type);
-      if (engine->outinfo->type == GST_ML_TYPE_UNKNOWN) {
-        GST_ERROR ("Output ML type unknown!");
-        api->ReleaseTypeInfo (type_info);
-        gst_ml_onnx_engine_free (engine);
-        return NULL;
-      }
+    GST_ML_INFO_TENSOR_TYPE (engine->outinfo, i) = onnx_to_ml_type (elem_type);
+
+    if (GST_ML_INFO_TENSOR_TYPE (engine->outinfo, i) == GST_ML_TYPE_UNKNOWN) {
+      GST_ERROR ("Output tensor %zu ML type unknown!", i);
+      api->ReleaseTypeInfo (type_info);
+      gst_ml_onnx_engine_free (engine);
+      return NULL;
     }
+
+    if (GST_ML_INFO_TENSOR_TYPE (engine->outinfo, i) != GST_ML_TYPE_FLOAT32) {
+      any_non_float = TRUE;
+    }
+
+    GST_DEBUG ("Output tensor[%zu] type: %s", i, gst_ml_type_to_string (
+        GST_ML_INFO_TENSOR_TYPE (engine->outinfo, i)));
 
     size_t num_dims;
     status = api->GetDimensionsCount (tensor_info, &num_dims);
@@ -1038,12 +1109,9 @@ gst_ml_onnx_engine_new (GstStructure * settings)
     api->ReleaseTypeInfo (type_info);
   }
 
-  GST_DEBUG ("Output tensors type: %s",
-      gst_ml_type_to_string (engine->outinfo->type));
-
-  // Extract quantization parameters from the model graph
-  if (engine->outinfo->type != GST_ML_TYPE_FLOAT32) {
-    gst_ml_onnx_extract_qparams (filename, engine->scales, 
+  // Extract quantization parameters from the model graph if non float tensor is found
+  if (any_non_float) {
+    gst_ml_onnx_extract_qparams (filename, engine->scales,
         engine->offsets, engine->output_names, engine->n_outputs);
   }
 
@@ -1137,7 +1205,6 @@ GstCaps *
 gst_ml_onnx_engine_get_output_caps  (GstMLOnnxEngine * engine)
 {
   GstCaps *caps = NULL;
-  GValue list = G_VALUE_INIT, value = G_VALUE_INIT;
   GstMLInfo *modified_outinfo = NULL;
 
   if (engine == NULL)
@@ -1179,25 +1246,40 @@ gst_ml_onnx_engine_get_output_caps  (GstMLOnnxEngine * engine)
     caps = gst_ml_info_to_caps (engine->outinfo);
   }
 
-  // If current type is already FLOAT, return immediately.
-  if (GST_ML_INFO_TYPE (engine->outinfo) == GST_ML_TYPE_FLOAT32)
-    return caps;
+  // The 'type' field is an array positionally parallel to 'dimensions'.
+  {
+    GValue mltypes = G_VALUE_INIT, list = G_VALUE_INIT, value = G_VALUE_INIT;
+    guint idx = 0;
 
-  g_value_init (&list, GST_TYPE_LIST);
-  g_value_init (&value, G_TYPE_STRING);
+    g_value_init (&mltypes, GST_TYPE_ARRAY);
 
-  g_value_set_string (&value, gst_ml_type_to_string (GST_ML_TYPE_FLOAT32));
-  gst_value_list_append_value (&list, &value);
+    for (idx = 0; idx < GST_ML_INFO_N_TENSORS (engine->outinfo); idx++) {
+      GstMLType type = GST_ML_INFO_TENSOR_TYPE (engine->outinfo, idx);
 
-  g_value_set_string (&value,
-      gst_ml_type_to_string (GST_ML_INFO_TYPE (engine->outinfo)));
-  gst_value_list_append_value (&list, &value);
+      g_value_init (&value, G_TYPE_STRING);
 
-  // Overwrite the type field by adding FLOAT in addition to current type.
-  gst_caps_set_value (caps, "type", &list);
+      // If current type is already FLOAT, attach that same value for this tensor.
+      if (type == GST_ML_TYPE_FLOAT32) {
+        g_value_set_string (&value, gst_ml_type_to_string (type));
+        gst_value_array_append_and_take_value (&mltypes, &value);
+        continue;
+      }
 
-  g_value_unset (&value);
-  g_value_unset (&list);
+      g_value_init (&list, GST_TYPE_LIST);
+
+      g_value_set_string (&value, gst_ml_type_to_string (GST_ML_TYPE_FLOAT32));
+      gst_value_list_append_value (&list, &value);
+
+      g_value_set_string (&value, gst_ml_type_to_string (type));
+      gst_value_list_append_and_take_value (&list, &value);
+
+      gst_value_array_append_and_take_value (&mltypes, &list);
+    }
+
+    // Overwrite the type field by adding FLOAT in addition to current type.
+    gst_caps_set_value (caps, "type", &mltypes);
+    g_value_unset (&mltypes);
+  }
 
   return caps;
 }
