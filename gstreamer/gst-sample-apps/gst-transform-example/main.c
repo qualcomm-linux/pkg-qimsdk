@@ -203,7 +203,7 @@ static gboolean
 create_transform_pipeline (GstTransformAppContext * appctx)
 {
   GstElement *scale_filter, *tee;
-  GstElement *camera_src_bin = NULL;   /* replaces qtiqmmfsrc */
+  GstElement *camera_src_bin = NULL;   /* replaces qticamsrc */
   GstElement *src_capsfilter = NULL;   /* replaces qmmfsrc_filter */
   GstElement *filesrc = NULL;
   GstElement *qtdemux = NULL;
@@ -219,7 +219,7 @@ create_transform_pipeline (GstTransformAppContext * appctx)
 
   // Select input source camera/filesrc plugin based on the input
   if (appctx->input_file == NULL) {
-    // Create camera source bin (picks qtiqmmfsrc or libcamerasrc automatically)
+    // Create camera source bin (picks qticamsrc or libcamerasrc automatically)
     camera_src_bin = create_camera_source_bin ("camera_src_bin");
     src_capsfilter = gst_element_factory_make ("capsfilter", "src_capsfilter");
 
