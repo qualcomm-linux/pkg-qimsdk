@@ -52,16 +52,14 @@ G_DEFINE_TYPE (GstMLOnnx, gst_ml_onnx, GST_TYPE_BASE_TRANSFORM);
 #define DEFAULT_PROP_EXECUTION_PROVIDER       GST_ML_ONNX_EXECUTION_PROVIDER_CPU
 #define DEFAULT_PROP_OPTIMIZATION_LEVEL       GST_ML_ONNX_OPTIMIZATION_LEVEL_ENABLE_EXTENDED
 #define DEFAULT_PROP_QNN_BACKEND_PATH         NULL
+#define DEFAULT_PROP_BACKEND_OPTIONS          NULL
 #define DEFAULT_PROP_QNN_HTP_PERFORMANCE_MODE GST_ML_ONNX_HTP_PERFORMANCE_MODE_DEFAULT
 #define DEFAULT_PROP_THREADS                  1
 #define DEFAULT_PROP_MIN_BUFFERS              2
 #define DEFAULT_PROP_MAX_BUFFERS              10
 
-#define GST_ML_ONNX_TENSOR_TYPES "{ INT8, UINT8, INT16, UINT16, INT32, UINT32, INT64, UINT64, FLOAT16, FLOAT32 }"
-
 #define GST_ML_ONNX_CAPS                          \
-    "neural-network/tensors, "                    \
-    "type = (string) " GST_ML_ONNX_TENSOR_TYPES
+    GST_STATIC_CAPS ("neural-network/tensors")
 
 enum
 {
@@ -69,13 +67,13 @@ enum
   PROP_MODEL,
   PROP_EXECUTION_PROVIDER,
   PROP_QNN_BACKEND_PATH,
+  PROP_BACKEND_OPTIONS,
   PROP_QNN_HTP_PERFORMANCE_MODE,
   PROP_OPTIMIZATION_LEVEL,
   PROP_THREADS,
 };
 
-static GstStaticCaps gst_ml_onnx_static_caps =
-    GST_STATIC_CAPS (GST_ML_ONNX_CAPS);
+static GstStaticCaps gst_ml_onnx_static_caps = GST_ML_ONNX_CAPS;
 
 static GstCaps *
 gst_ml_onnx_src_caps (void)
@@ -333,6 +331,37 @@ gst_ml_onnx_prepare_output_buffer (GstBaseTransform * base,
   return GST_FLOW_OK;
 }
 
+static void
+gst_ml_onnx_match_type (GstCaps * caps, const GstCaps * reference)
+{
+  GstStructure *structure = NULL;
+  const GValue *ftype = NULL;
+  const GValue *rtype = NULL;
+  guint idx = 0, size = 0;
+
+  ftype = gst_structure_get_value (
+      gst_caps_get_structure (reference, 0), "type");
+
+  if (!ftype || !G_VALUE_HOLDS_STRING (ftype))
+    return;
+
+  structure = gst_caps_get_structure (caps, 0);
+  rtype = gst_structure_get_value (structure, "type");
+
+  if (!rtype || !GST_VALUE_HOLDS_ARRAY (rtype))
+    return;
+
+  size = gst_value_array_get_size (rtype);
+
+  for (idx = 0; idx < size; idx++) {
+    if (gst_value_compare (gst_value_array_get_value (rtype, idx),
+            ftype) != GST_VALUE_EQUAL)
+      return;
+  }
+
+  gst_structure_set_value (structure, "type", ftype);
+}
+
 static GstCaps *
 gst_ml_onnx_transform_caps (GstBaseTransform * base,
     GstPadDirection direction, GstCaps * caps, GstCaps * filter)
@@ -372,8 +401,15 @@ gst_ml_onnx_transform_caps (GstBaseTransform * base,
   GST_DEBUG_OBJECT (onnx, "ML caps: %" GST_PTR_FORMAT, result);
 
   if (filter) {
-    GstCaps *intersection  =
-        gst_caps_intersect_full (filter, result, GST_CAPS_INTERSECT_FIRST);
+    GstCaps *intersection = NULL;
+
+    result = gst_caps_make_writable (result);
+
+    // Collapse an array type to a single string type when all entries match.
+    gst_ml_onnx_match_type (result, filter);
+
+    intersection = gst_caps_intersect_full (filter, result,
+        GST_CAPS_INTERSECT_FIRST);
     gst_caps_unref (result);
     result = intersection;
   }
@@ -409,6 +445,11 @@ gst_ml_onnx_accept_caps (GstBaseTransform * base, GstPadDirection direction,
   }
 
   GST_DEBUG_OBJECT (onnx, "ML caps: %" GST_PTR_FORMAT, mlcaps);
+
+  mlcaps = gst_caps_make_writable (mlcaps);
+
+  // Collapse an array type to a single string type when all entries match.
+  gst_ml_onnx_match_type (mlcaps, caps);
 
   if (!gst_caps_can_intersect (caps, mlcaps)) {
     GST_WARNING_OBJECT (base, "Caps can't intersect!");
@@ -467,6 +508,8 @@ gst_ml_onnx_change_state (GstElement * element, GstStateChange transition)
           onnx->execution_provider,
           GST_ML_ONNX_ENGINE_OPT_QNN_BACKEND_PATH, G_TYPE_STRING,
           onnx->backend_path,
+          GST_ML_ONNX_ENGINE_OPT_BACKEND_OPTIONS, GST_TYPE_STRUCTURE,
+          onnx->backend_options,
           GST_ML_ONNX_ENGINE_OPT_QNN_HTP_PERFORMANCE_MODE,
           GST_TYPE_ML_ONNX_HTP_PERFORMANCE_MODE,
           onnx->htp_performance_mode,
@@ -578,7 +621,14 @@ gst_ml_onnx_set_property (GObject * object, guint prop_id,
       g_free (onnx->backend_path);
       onnx->backend_path = g_strdup (g_value_get_string (value));
       break;
+    case PROP_BACKEND_OPTIONS:
+      g_clear_pointer (&onnx->backend_options, gst_structure_free);
+      onnx->backend_options = GST_STRUCTURE_CAST (g_value_dup_boxed (value));
+      break;
     case PROP_QNN_HTP_PERFORMANCE_MODE:
+      GST_WARNING_OBJECT (onnx, "Property 'htp-performance-mode' is deprecated "
+          "and will be removed in a future release, use 'backend-options' "
+          "(e.g. \"htp,perf-mode=burst\") instead.");
       onnx->htp_performance_mode =
           (GstMLOnnxHtpPerformanceMode) g_value_get_enum (value);
       break;
@@ -610,6 +660,10 @@ gst_ml_onnx_get_property (GObject * object, guint prop_id, GValue * value,
     case PROP_QNN_BACKEND_PATH:
       g_value_set_string (value, onnx->backend_path);
       break;
+    case PROP_BACKEND_OPTIONS:
+      if (onnx->backend_options)
+        g_value_set_boxed (value, onnx->backend_options);
+      break;
     case PROP_QNN_HTP_PERFORMANCE_MODE:
       g_value_set_enum (value, onnx->htp_performance_mode);
       break;
@@ -634,6 +688,8 @@ gst_ml_onnx_finalize (GObject * object)
     g_free (onnx->backend_path);
     onnx->backend_path = NULL;
   }
+
+  g_clear_pointer (&onnx->backend_options, gst_structure_free);
 
   if (onnx->outinfo != NULL)
     gst_ml_info_free (onnx->outinfo);
@@ -677,13 +733,21 @@ gst_ml_onnx_class_init (GstMLOnnxClass * klass)
           "Provide the QNN backend library path for execution-provider 'qnn'.",
           DEFAULT_PROP_QNN_BACKEND_PATH,
           G_PARAM_CONSTRUCT | G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+  g_object_class_install_property (gobject, PROP_BACKEND_OPTIONS,
+      g_param_spec_boxed ("backend-options", "Backend Options",
+          "Backend specific options, e.g. \"htp,perf-mode=burst\" or "
+          "\"htp,perf-mode=6\" to set the QNN HTP performance mode.",
+          GST_TYPE_STRUCTURE,
+          G_PARAM_CONSTRUCT | G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
   g_object_class_install_property (gobject, PROP_QNN_HTP_PERFORMANCE_MODE,
       g_param_spec_enum ("htp-performance-mode", "HTP Performance Mode",
-          "QNN HTP performance mode. Applicable only when "
-          "execution-provider is 'qnn'.",
+          "(Deprecated, will be removed in a future release: use "
+          "'backend-options' instead) QNN HTP performance mode. Applicable "
+          "only when execution-provider is 'qnn'. Ignored if "
+          "'backend-options' sets an HTP perf-mode.",
           GST_TYPE_ML_ONNX_HTP_PERFORMANCE_MODE,
           DEFAULT_PROP_QNN_HTP_PERFORMANCE_MODE,
-          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
+          G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS | G_PARAM_DEPRECATED));
   g_object_class_install_property (gobject, PROP_OPTIMIZATION_LEVEL,
       g_param_spec_enum ("optimization-level", "Optimization Level",
           "ONNX Runtime graph optimization level",
@@ -730,6 +794,7 @@ gst_ml_onnx_init (GstMLOnnx * onnx)
   onnx->model = DEFAULT_PROP_MODEL;
   onnx->execution_provider = DEFAULT_PROP_EXECUTION_PROVIDER;
   onnx->backend_path = DEFAULT_PROP_QNN_BACKEND_PATH;
+  onnx->backend_options = DEFAULT_PROP_BACKEND_OPTIONS;
   onnx->htp_performance_mode = DEFAULT_PROP_QNN_HTP_PERFORMANCE_MODE;
   onnx->optimization_level = DEFAULT_PROP_OPTIMIZATION_LEVEL;
   onnx->n_threads = DEFAULT_PROP_THREADS;
