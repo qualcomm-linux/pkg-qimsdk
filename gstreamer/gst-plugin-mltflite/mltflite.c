@@ -61,15 +61,8 @@ G_DEFINE_TYPE (GstMLTFLite, gst_ml_tflite, GST_TYPE_BASE_TRANSFORM);
 #define DEFAULT_PROP_MIN_BUFFERS 2
 #define DEFAULT_PROP_MAX_BUFFERS 10
 
-#if !defined(HAVE_TFLITE_VERSION_H) || TF_MAJOR_VERSION > 2 || (TF_MAJOR_VERSION == 2 && TF_MINOR_VERSION >= 5)
-#define GST_ML_TFLITE_TENSOR_TYPES "{ INT8, UINT8, INT16, UINT16, INT32, UINT32, INT64, UINT64, FLOAT16, FLOAT32 }"
-#else
-#define GST_ML_TFLITE_TENSOR_TYPES "{ INT8, UINT8, INT16, UINT16, INT32, INT64, UINT64, FLOAT16, FLOAT32 }"
-#endif // !defined(HAVE_TFLITE_VERSION_H) || TF_MAJOR_VERSION > 2 || (TF_MAJOR_VERSION == 2 && TF_MINOR_VERSION >= 5)
-
-#define GST_ML_TFLITE_CAPS                        \
-    "neural-network/tensors, "                    \
-    "type = (string) " GST_ML_TFLITE_TENSOR_TYPES
+#define GST_ML_TFLITE_CAPS                       \
+    GST_STATIC_CAPS ("neural-network/tensors")
 
 #define RETRY_ON_FAILURE_CNT 3
 
@@ -86,8 +79,7 @@ enum
 #endif // HAVE_EXTERNAL_DELEGATE_H
 };
 
-static GstStaticCaps gst_ml_tflite_static_caps =
-    GST_STATIC_CAPS (GST_ML_TFLITE_CAPS);
+static GstStaticCaps gst_ml_tflite_static_caps = GST_ML_TFLITE_CAPS;
 
 static GstCaps *
 gst_ml_tflite_src_caps (void)
@@ -362,6 +354,37 @@ gst_ml_tflite_prepare_output_buffer (GstBaseTransform * base,
   return GST_FLOW_OK;
 }
 
+static void
+gst_ml_tflite_match_type (GstCaps * caps, const GstCaps * reference)
+{
+  GstStructure *structure = NULL;
+  const GValue *ftype = NULL;
+  const GValue *rtype = NULL;
+  guint idx = 0, size = 0;
+
+  ftype = gst_structure_get_value (
+      gst_caps_get_structure (reference, 0), "type");
+
+  if (!ftype || !G_VALUE_HOLDS_STRING (ftype))
+    return;
+
+  structure = gst_caps_get_structure (caps, 0);
+  rtype = gst_structure_get_value (structure, "type");
+
+  if (!rtype || !GST_VALUE_HOLDS_ARRAY (rtype))
+    return;
+
+  size = gst_value_array_get_size (rtype);
+
+  for (idx = 0; idx < size; idx++) {
+    if (gst_value_compare (gst_value_array_get_value (rtype, idx),
+            ftype) != GST_VALUE_EQUAL)
+      return;
+  }
+
+  gst_structure_set_value (structure, "type", ftype);
+}
+
 static GstCaps *
 gst_ml_tflite_transform_caps (GstBaseTransform * base,
     GstPadDirection direction, GstCaps * caps, GstCaps * filter)
@@ -401,8 +424,15 @@ gst_ml_tflite_transform_caps (GstBaseTransform * base,
   GST_DEBUG_OBJECT (tflite, "ML caps: %" GST_PTR_FORMAT, result);
 
   if (filter) {
-    GstCaps *intersection  =
-        gst_caps_intersect_full (filter, result, GST_CAPS_INTERSECT_FIRST);
+    GstCaps *intersection = NULL;
+
+    result = gst_caps_make_writable (result);
+
+    // Collapse an array type to a single string type when all entries match.
+    gst_ml_tflite_match_type (result, filter);
+
+    intersection = gst_caps_intersect_full (filter, result,
+        GST_CAPS_INTERSECT_FIRST);
     gst_caps_unref (result);
     result = intersection;
   }
@@ -438,6 +468,11 @@ gst_ml_tflite_accept_caps (GstBaseTransform * base, GstPadDirection direction,
   }
 
   GST_DEBUG_OBJECT (tflite, "ML caps: %" GST_PTR_FORMAT, mlcaps);
+
+  mlcaps = gst_caps_make_writable (mlcaps);
+
+  // Collapse an array type to a single string type when all entries match.
+  gst_ml_tflite_match_type (mlcaps, caps);
 
   if (!gst_caps_can_intersect (caps, mlcaps)) {
     GST_WARNING_OBJECT (base, "Caps can't intersect!");

@@ -68,6 +68,9 @@ struct _GstStreamInf
   gint        width;
   gint        height;
   gboolean    dummy;
+  GMutex      eos_lock;
+  GCond       eos_cond;
+  gboolean    eos_reached;
 };
 
 struct GstActivateDeactivateAppContext : GstAppContext {
@@ -183,7 +186,9 @@ static gboolean
 wait_for_eos (GstActivateDeactivateAppContext * appctx)
 {
   g_mutex_lock (&appctx->lock);
-  gint64 wait_time = g_get_monotonic_time () + G_GINT64_CONSTANT (2000000);
+  // mp4mux (faststart) writes the complete file on EOS, which can take more
+  // than a few seconds for long recordings
+  gint64 wait_time = g_get_monotonic_time () + 10 * G_TIME_SPAN_SECOND;
   gboolean timeout = g_cond_wait_until (&appctx->eos_signal,
       &appctx->lock, wait_time);
   if (!timeout) {
@@ -243,7 +248,7 @@ app_eos_cb (GstBus * bus, GstMessage * message, gpointer userdata)
 
 static gboolean
 create_encoder_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * stream,
-  GstElement *qtiqmmfsrc)
+  GstElement *qticamsrc)
 {
   static guint output_cnt = 0;
   gchar temp_str[100];
@@ -317,7 +322,7 @@ create_encoder_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * 
 
   // Link qmmfsrc with capsfilter
   ret = gst_element_link_pads_full (
-    qtiqmmfsrc, gst_pad_get_name (stream->qmmf_pad),
+    qticamsrc, gst_pad_get_name (stream->qmmf_pad),
     stream->capsfilter, NULL, GST_PAD_LINK_CHECK_DEFAULT);
   if (!ret) {
     g_printerr ("Error: Link cannot be done!\n");
@@ -351,22 +356,102 @@ cleanup:
   return FALSE;
 }
 
+/*
+ * Pad probe on the filesink sink pad of an encoder stream.
+ * When EOS arrives here, all data before it has been written by the filesink,
+ * including the moov and mdat that mp4mux (faststart) writes on EOS, so the
+ * MP4 file is complete.
+ */
+static GstPadProbeReturn
+branch_eos_probe (GstPad * pad, GstPadProbeInfo * info, gpointer user_data)
+{
+  GstStreamInf *stream = (GstStreamInf *) user_data;
+
+  if (GST_EVENT_TYPE (GST_PAD_PROBE_INFO_EVENT (info)) != GST_EVENT_EOS)
+    return GST_PAD_PROBE_OK;
+
+  g_mutex_lock (&stream->eos_lock);
+  stream->eos_reached = TRUE;
+  g_cond_signal (&stream->eos_cond);
+  g_mutex_unlock (&stream->eos_lock);
+
+  // This EOS is only for this stream. Drop it so the filesink does not post
+  // an EOS message on the pipeline bus while the other streams keep running.
+  return GST_PAD_PROBE_DROP;
+}
+
+/*
+ * Send EOS through an unlinked encoder stream
+ * (capsfilter -> encoder -> h264parse -> queue -> mp4mux -> filesink)
+ * and wait until it has reached the filesink or timeout_sec has expired.
+ * The stream elements must still be in PLAYING state.
+ */
+static gboolean
+drain_encoder_stream (GstStreamInf * stream, gint timeout_sec)
+{
+  GstPad *in_pad = gst_element_get_static_pad (stream->capsfilter, "sink");
+  GstPad *sink_pad = gst_element_get_static_pad (stream->filesink, "sink");
+  gint64 end_time = 0;
+  gulong probe_id = 0;
+  gboolean done = FALSE;
+
+  if (in_pad == NULL || sink_pad == NULL) {
+    g_printerr ("ERROR: Failed to get encoder stream pads!\n");
+    if (in_pad != NULL)
+      gst_object_unref (in_pad);
+    if (sink_pad != NULL)
+      gst_object_unref (sink_pad);
+    return FALSE;
+  }
+
+  g_mutex_lock (&stream->eos_lock);
+  stream->eos_reached = FALSE;
+  g_mutex_unlock (&stream->eos_lock);
+
+  // Install the probe before sending EOS so it cannot be missed
+  probe_id = gst_pad_add_probe (sink_pad, GST_PAD_PROBE_TYPE_EVENT_DOWNSTREAM,
+      branch_eos_probe, stream, NULL);
+
+  gst_pad_send_event (in_pad, gst_event_new_eos ());
+
+  end_time = g_get_monotonic_time () + timeout_sec * G_TIME_SPAN_SECOND;
+  g_mutex_lock (&stream->eos_lock);
+  while (!stream->eos_reached) {
+    if (!g_cond_wait_until (&stream->eos_cond, &stream->eos_lock, end_time))
+      break;
+  }
+  done = stream->eos_reached;
+  g_mutex_unlock (&stream->eos_lock);
+
+  gst_pad_remove_probe (sink_pad, probe_id);
+  gst_object_unref (in_pad);
+  gst_object_unref (sink_pad);
+
+  if (!done)
+    g_printerr ("WARNING: EOS did not reach %s within %d seconds, the output "
+        "file may be incomplete!\n", GST_ELEMENT_NAME (stream->filesink),
+        timeout_sec);
+
+  return done;
+}
+
 static void
 release_encoder_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * stream)
 {
   GstState state = GST_STATE_VOID_PENDING;
-  GstElement *qtiqmmfsrc = NULL;
+  GstElement *qticamsrc = NULL;
 
-  // Get qtiqmmfsrc instance
-  qtiqmmfsrc = gst_bin_get_by_name (GST_BIN (appctx->pipeline), "qmmf");
+  // Get qticamsrc instance
+  qticamsrc = gst_bin_get_by_name (GST_BIN (appctx->pipeline), "qmmf");
 
   // Unlink the elements of this stream
   g_print ("Unlinking elements...\n");
-  gst_element_unlink_many (qtiqmmfsrc, stream->capsfilter, NULL);
+  gst_element_unlink_many (qticamsrc, stream->capsfilter, NULL);
 
   gst_element_get_state (appctx->pipeline, &state, NULL, GST_CLOCK_TIME_NONE);
+  // Let the output file be finalized before the elements are set to NULL
   if (state == GST_STATE_PLAYING)
-    gst_element_send_event (stream->encoder, gst_event_new_eos ());
+    drain_encoder_stream (stream, 5);
 
   // Set NULL state to the unlinked elemets
   gst_element_set_state (stream->capsfilter, GST_STATE_NULL);
@@ -394,12 +479,12 @@ release_encoder_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf *
   stream->mp4mux = NULL;
   stream->filesink = NULL;
 
-  gst_object_unref (qtiqmmfsrc);
+  gst_object_unref (qticamsrc);
 }
 
 static gboolean
 create_display_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * stream,
-  GstElement *qtiqmmfsrc, gint x, gint y, gint w, gint h)
+  GstElement *qticamsrc, gint x, gint y, gint w, gint h)
 {
   gchar temp_str[100];
   gboolean ret = FALSE;
@@ -433,7 +518,7 @@ create_display_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * 
 
   // Link qmmfsrc with capsfilter
   ret = gst_element_link_pads_full (
-    qtiqmmfsrc, gst_pad_get_name (stream->qmmf_pad),
+    qticamsrc, gst_pad_get_name (stream->qmmf_pad),
     stream->capsfilter, NULL, GST_PAD_LINK_CHECK_DEFAULT);
   if (!ret) {
     g_printerr ("Error: Link cannot be done!\n");
@@ -463,13 +548,13 @@ cleanup:
 static void
 release_display_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * stream)
 {
-  // Get qtiqmmfsrc instance
-  GstElement *qtiqmmfsrc =
+  // Get qticamsrc instance
+  GstElement *qticamsrc =
       gst_bin_get_by_name (GST_BIN (appctx->pipeline), "qmmf");
 
   // Unlink the elements of this stream
   g_print ("Unlinking elements...\n");
-  gst_element_unlink_many (qtiqmmfsrc, stream->capsfilter,
+  gst_element_unlink_many (qticamsrc, stream->capsfilter,
       stream->waylandsink, NULL);
   g_print ("Unlinked successfully \n");
 
@@ -484,12 +569,12 @@ release_display_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf *
   stream->capsfilter = NULL;
   stream->waylandsink = NULL;
 
-  gst_object_unref (qtiqmmfsrc);
+  gst_object_unref (qticamsrc);
 }
 
 static gboolean
 create_dummy_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * stream,
-  GstElement *qtiqmmfsrc)
+  GstElement *qticamsrc)
 {
   gchar temp_str[100];
   gboolean ret = FALSE;
@@ -522,7 +607,7 @@ create_dummy_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * st
 
   // Link qmmfsrc with capsfilter
   ret = gst_element_link_pads_full (
-    qtiqmmfsrc, gst_pad_get_name (stream->qmmf_pad),
+    qticamsrc, gst_pad_get_name (stream->qmmf_pad),
     stream->capsfilter, NULL, GST_PAD_LINK_CHECK_DEFAULT);
   if (!ret) {
     g_printerr ("Error: Link cannot be done!\n");
@@ -552,13 +637,13 @@ cleanup:
 static void
 release_dummy_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * stream)
 {
-  // Get qtiqmmfsrc instance
-  GstElement *qtiqmmfsrc =
+  // Get qticamsrc instance
+  GstElement *qticamsrc =
       gst_bin_get_by_name (GST_BIN (appctx->pipeline), "qmmf");
 
   // Unlink the elements of this stream
   g_print ("Unlinking elements...\n");
-  gst_element_unlink_many (qtiqmmfsrc, stream->capsfilter,
+  gst_element_unlink_many (qticamsrc, stream->capsfilter,
       stream->filesink, NULL);
   g_print ("Unlinked successfully \n");
 
@@ -573,7 +658,7 @@ release_dummy_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * s
   stream->capsfilter = NULL;
   stream->filesink = NULL;
 
-  gst_object_unref (qtiqmmfsrc);
+  gst_object_unref (qticamsrc);
 }
 
 /*
@@ -588,8 +673,8 @@ link_stream (GstActivateDeactivateAppContext * appctx, gint x, gint y,
 {
   gboolean ret = FALSE;
 
-  // Get qtiqmmfsrc instance
-  GstElement *qtiqmmfsrc =
+  // Get qticamsrc instance
+  GstElement *qticamsrc =
       gst_bin_get_by_name (GST_BIN (appctx->pipeline), "qmmf");
 
   // Activation the pad
@@ -597,19 +682,19 @@ link_stream (GstActivateDeactivateAppContext * appctx, gint x, gint y,
   g_print ("Pad name - %s\n",  gst_pad_get_name (stream->qmmf_pad));
 
   if (appctx->use_display) {
-    ret = create_display_stream (appctx, stream, qtiqmmfsrc, x, y,
+    ret = create_display_stream (appctx, stream, qticamsrc, x, y,
         stream->width, stream->height);
   } else {
-    ret = create_encoder_stream (appctx, stream, qtiqmmfsrc);
+    ret = create_encoder_stream (appctx, stream, qticamsrc);
   }
   if (!ret) {
     g_printerr ("Error: failed to create steam\n");
-    gst_object_unref (qtiqmmfsrc);
+    gst_object_unref (qticamsrc);
     return;
   }
 
   appctx->stream_cnt++;
-  gst_object_unref (qtiqmmfsrc);
+  gst_object_unref (qticamsrc);
 
   return;
 }
@@ -653,8 +738,12 @@ create_stream (GstActivateDeactivateAppContext * appctx, gboolean dummy,
   gboolean ret = FALSE;
   GstStreamInf *stream = g_new0 (GstStreamInf, 1);
 
-  // Get qtiqmmfsrc instance
-  GstElement *qtiqmmfsrc =
+  g_mutex_init (&stream->eos_lock);
+  g_cond_init (&stream->eos_cond);
+  stream->eos_reached = FALSE;
+
+  // Get qticamsrc instance
+  GstElement *qticamsrc =
       gst_bin_get_by_name (GST_BIN (appctx->pipeline), "qmmf");
 
   stream->dummy = dummy;
@@ -670,14 +759,14 @@ create_stream (GstActivateDeactivateAppContext * appctx, gboolean dummy,
       NULL);
 
   // Get qmmfsrc Element class
-  GstElementClass *qtiqmmfsrc_klass = GST_ELEMENT_GET_CLASS (qtiqmmfsrc);
+  GstElementClass *qticamsrc_klass = GST_ELEMENT_GET_CLASS (qticamsrc);
 
   // Get qmmfsrc pad template
-  GstPadTemplate *qtiqmmfsrc_template =
-      gst_element_class_get_pad_template (qtiqmmfsrc_klass, "video_%u");
+  GstPadTemplate *qticamsrc_template =
+      gst_element_class_get_pad_template (qticamsrc_klass, "video_%u");
 
   // Request a pad from qmmfsrc
-  stream->qmmf_pad = gst_element_request_pad (qtiqmmfsrc, qtiqmmfsrc_template,
+  stream->qmmf_pad = gst_element_request_pad (qticamsrc, qticamsrc_template,
       "video_%u", NULL);
   if (!stream->qmmf_pad) {
     g_printerr ("Error: pad cannot be retrieved from qmmfsrc!\n");
@@ -686,13 +775,13 @@ create_stream (GstActivateDeactivateAppContext * appctx, gboolean dummy,
   g_print ("Pad received - %s\n",  gst_pad_get_name (stream->qmmf_pad));
 
   if (dummy) {
-    ret = create_dummy_stream (appctx, stream, qtiqmmfsrc);
+    ret = create_dummy_stream (appctx, stream, qticamsrc);
   } else if (appctx->use_display) {
     g_object_set (G_OBJECT (stream->qmmf_pad), "type", 1, NULL);
-    ret = create_display_stream (appctx, stream, qtiqmmfsrc, x, y, w, h);
+    ret = create_display_stream (appctx, stream, qticamsrc, x, y, w, h);
   } else {
     g_object_set (G_OBJECT (stream->qmmf_pad), "type", 1, NULL);
-    ret = create_encoder_stream (appctx, stream, qtiqmmfsrc);
+    ret = create_encoder_stream (appctx, stream, qticamsrc);
   }
   if (!ret) {
     g_printerr ("Error: failed to create steam\n");
@@ -703,18 +792,20 @@ create_stream (GstActivateDeactivateAppContext * appctx, gboolean dummy,
   appctx->streams_list = g_list_append (appctx->streams_list, stream);
 
   appctx->stream_cnt++;
-  gst_object_unref (qtiqmmfsrc);
+  gst_object_unref (qticamsrc);
 
   return stream;
 
 cleanup:
   if (stream->qmmf_pad) {
     // Release the unlinked pad
-    gst_element_release_request_pad (qtiqmmfsrc, stream->qmmf_pad);
+    gst_element_release_request_pad (qticamsrc, stream->qmmf_pad);
   }
 
-  gst_object_unref (qtiqmmfsrc);
+  gst_object_unref (qticamsrc);
   gst_caps_unref (stream->qmmf_caps);
+  g_mutex_clear (&stream->eos_lock);
+  g_cond_clear (&stream->eos_cond);
   g_free (stream);
 
   return NULL;
@@ -730,20 +821,22 @@ release_stream (GstActivateDeactivateAppContext * appctx, GstStreamInf * stream)
   // Unlink all elements for that stream
   unlink_stream (appctx, stream);
 
-  // Get qtiqmmfsrc instance
-  GstElement *qtiqmmfsrc =
+  // Get qticamsrc instance
+  GstElement *qticamsrc =
       gst_bin_get_by_name (GST_BIN (appctx->pipeline), "qmmf");
 
   // Release the unlinked pad
-  gst_element_release_request_pad (qtiqmmfsrc, stream->qmmf_pad);
+  gst_element_release_request_pad (qticamsrc, stream->qmmf_pad);
 
-  gst_object_unref (qtiqmmfsrc);
+  gst_object_unref (qticamsrc);
   gst_caps_unref (stream->qmmf_caps);
 
   // Remove the stream from the list
   appctx->streams_list =
       g_list_remove (appctx->streams_list, stream);
 
+  g_mutex_clear (&stream->eos_lock);
+  g_cond_clear (&stream->eos_cond);
   g_free (stream);
 
   g_print ("\n\n");
@@ -1150,7 +1243,7 @@ main (gint argc, gchar * argv[])
   GstActivateDeactivateAppContext *appctx = NULL;
   GMainLoop *mloop = NULL;
   GstElement *pipeline = NULL;
-  GstElement *qtiqmmfsrc = NULL;
+  GstElement *qticamsrc = NULL;
   GstBus *bus = NULL;
   guint intrpt_watch_id = 0;
   gboolean ret = -1;
@@ -1253,17 +1346,17 @@ main (gint argc, gchar * argv[])
   appctx->pipeline = pipeline;
 
   // Create qmmfsrc element
-  qtiqmmfsrc = gst_element_factory_make ("qtiqmmfsrc", "qtiqmmfsrc");
+  qticamsrc = gst_element_factory_make ("qticamsrc", "qticamsrc");
 
   // Set qmmfsrc properties
-  g_object_set (G_OBJECT (qtiqmmfsrc), "name", "qmmf", NULL);
+  g_object_set (G_OBJECT (qticamsrc), "name", "qmmf", NULL);
 
   // Add qmmfsrc to the pipeline
-  gst_bin_add (GST_BIN (appctx->pipeline), qtiqmmfsrc);
+  gst_bin_add (GST_BIN (appctx->pipeline), qticamsrc);
 
   // Initialize main loop.
   if ((mloop = g_main_loop_new (NULL, FALSE)) == NULL) {
-    gst_bin_remove (GST_BIN (appctx->pipeline), qtiqmmfsrc);
+    gst_bin_remove (GST_BIN (appctx->pipeline), qticamsrc);
     gst_app_context_free (appctx);
     g_printerr ("ERROR: Failed to create Main loop!\n");
     return ret;
@@ -1272,7 +1365,7 @@ main (gint argc, gchar * argv[])
 
   // Retrieve reference to the pipeline's bus.
   if ((bus = gst_pipeline_get_bus (GST_PIPELINE (pipeline))) == NULL) {
-    gst_bin_remove (GST_BIN (appctx->pipeline), qtiqmmfsrc);
+    gst_bin_remove (GST_BIN (appctx->pipeline), qticamsrc);
     gst_app_context_free (appctx);
     g_printerr ("ERROR: Failed to retrieve pipeline bus!\n");
     return ret;
@@ -1310,7 +1403,7 @@ main (gint argc, gchar * argv[])
   release_all_streams (appctx);
 
   // Remove qmmfsrc from the pipeline
-  gst_bin_remove (GST_BIN (appctx->pipeline), qtiqmmfsrc);
+  gst_bin_remove (GST_BIN (appctx->pipeline), qticamsrc);
 
   // Free the streams list
   if (appctx->streams_list != NULL) {
