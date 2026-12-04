@@ -1,3 +1,10 @@
+qimsdk (2.1.0-0qcom1) resolute; urgency=medium
+
+  [Bala Sai Kosuri]
+  * New upstream release 2.1.0
+
+ -- Bala Sai Kosuri <bkosuri@qti.qualcomm.com>  Sat, 05 Dec 2026 00:04:07 +0530
+
 qimsdk (2.0.4-0qcom2) resolute; urgency=medium
 
   * d/patches: Add 0001-gst-sample-app-setting-overlay-as-false.patch
