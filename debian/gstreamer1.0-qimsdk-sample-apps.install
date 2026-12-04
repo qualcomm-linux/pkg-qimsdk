@@ -10,6 +10,7 @@ usr/bin/gst-ai-face-recognition
 usr/bin/gst-ai-metadata-parser-example
 usr/bin/gst-ai-monodepth
 usr/bin/gst-ai-multi-input-output-object-detection
+usr/bin/gst-ai-multi-object-tracker
 usr/bin/gst-ai-multistream-batch-inference
 usr/bin/gst-ai-multistream-inference
 usr/bin/gst-ai-object-detection
@@ -25,6 +26,10 @@ usr/bin/gst-camera-metadata-example
 usr/bin/gst-camera-per-port-example
 usr/bin/gst-camera-shdr-ldc-eis-example
 usr/bin/gst-camera-switch-example
+usr/bin/gst-custom-postprocess-classification
+usr/bin/gst-custom-postprocess-daisychain-pose-estimation
+usr/bin/gst-custom-postprocess-detection
+usr/bin/gst-custom-postprocess-segmentation
 usr/bin/gst-fastcv-padding-strip-example
 usr/bin/gst-gesture-recognition
 usr/bin/gst-ip-camera
