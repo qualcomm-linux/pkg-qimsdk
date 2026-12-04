@@ -53,6 +53,7 @@ typedef struct
  * @GST_MODEL_TYPE_TFLITE: TFLITE Container.
  * @GST_MODEL_TYPE_QNN   : QNN Container.
  * @GST_MODEL_TYPE_ONNX  : ONNX Container.
+ * @GST_MODEL_TYPE_QAIRT : QAIRT Container.
  *
  * Type of Model container for the Runtime.
  */
@@ -61,8 +62,23 @@ typedef enum {
   GST_MODEL_TYPE_SNPE,
   GST_MODEL_TYPE_TFLITE,
   GST_MODEL_TYPE_QNN,
-  GST_MODEL_TYPE_ONNX
+  GST_MODEL_TYPE_ONNX,
+  GST_MODEL_TYPE_QAIRT
 } GstModelType;
+
+/**
+ * GstSampleAppsQairtBackend:
+ * @GST_SAMPLE_APPS_QAIRT_BACKEND_CPU: Run inference on the CPU.
+ * @GST_SAMPLE_APPS_QAIRT_BACKEND_GPU: Run inference on the GPU.
+ * @GST_SAMPLE_APPS_QAIRT_BACKEND_HTP: Run inference on the HTP.
+ *
+ * QAIRT backend values matching the qtimlqairt backend enum.
+ */
+typedef enum {
+  GST_SAMPLE_APPS_QAIRT_BACKEND_CPU = 0,
+  GST_SAMPLE_APPS_QAIRT_BACKEND_GPU = 1,
+  GST_SAMPLE_APPS_QAIRT_BACKEND_HTP = 2
+} GstSampleAppsQairtBackend;
 
 /**
  * GstModelFormatType:
@@ -417,6 +433,7 @@ typedef enum {
   kQCS6490       = 498,
   kQCS5430_LITE  = 575,
   kQCM5430_LITE  = 576,
+  kPurwa         = 635,
   kLEMANS_QRB    = 656,
   kQCS9100_IOT   = 667,
   kQCS8300       = 674,
@@ -424,6 +441,9 @@ typedef enum {
   kQCS9075       = 676,
   kTALOS_QCS615  = 680,
   kMONACO_FLEX   = 695,
+  kHamoa         = 709,
+  kHamoa10       = 710,
+  kQCSPurwa      = 711,
   CQ2390M        = 756,
   CQ2390S        = 758,
   IQ2390S        = 759,
@@ -551,7 +571,7 @@ is_camera_available ();
 gboolean
 is_camx_present (void);
 
-// libcamersrc and qtiqmmfsrc implementation
+// libcamersrc and qticamsrc implementation
 GstElement *
 create_camera_source_bin (const gchar * bin_name);
 

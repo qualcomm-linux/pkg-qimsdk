@@ -34,11 +34,8 @@ G_DEFINE_TYPE (GstMLQnn, gst_ml_qnn, GST_TYPE_BASE_TRANSFORM);
 
 #define MAX_NUM_CDSP_BACKENDS 16
 
-#define GST_ML_QNN_TENSOR_TYPES "{ INT8, UINT8, INT16, UINT16, INT32, UINT32, INT64, UINT64, FLOAT16, FLOAT32 }"
-
 #define GST_ML_QNN_CAPS                           \
-    "neural-network/tensors, "                    \
-    "type = (string) " GST_ML_QNN_TENSOR_TYPES
+    GST_STATIC_CAPS  ("neural-network/tensors")
 
 #define RETRY_ON_FAILURE_CNT 3
 
@@ -53,7 +50,7 @@ enum
   PROP_BACKEND_OPTIONS,
 };
 
-static GstStaticCaps gst_ml_qnn_static_caps = GST_STATIC_CAPS (GST_ML_QNN_CAPS);
+static GstStaticCaps gst_ml_qnn_static_caps = GST_ML_QNN_CAPS;
 
 static GstCaps *
 gst_ml_qnn_src_caps (void)
@@ -118,6 +115,48 @@ gst_ml_qnn_get_num_cdsp_backends ()
   return num_cdsp_backends;
 }
 
+static void
+gst_ml_qnn_match_type (GstCaps * caps, const GstCaps * reference)
+{
+  GstStructure *structure = NULL;
+  const GValue *ftype = NULL;
+  const GValue *rtype = NULL;
+  guint idx = 0, size = 0;
+
+  ftype = gst_structure_get_value (
+      gst_caps_get_structure (reference, 0), "type");
+
+  if (!ftype || !G_VALUE_HOLDS_STRING (ftype))
+    return;
+
+  structure = gst_caps_get_structure (caps, 0);
+  rtype = gst_structure_get_value (structure, "type");
+
+  if (!rtype || !GST_VALUE_HOLDS_ARRAY (rtype))
+    return;
+
+  size = gst_value_array_get_size (rtype);
+
+  for (idx = 0; idx < size; idx++) {
+    if (gst_value_compare (gst_value_array_get_value (rtype, idx),
+            ftype) != GST_VALUE_EQUAL)
+      return;
+  }
+
+  gst_structure_set_value (structure, "type", ftype);
+}
+
+// Highest selectable backend device id. On targets where no CDSP node is
+// exposed the probe above finds nothing, so keep the id range at a single
+// entry instead of underflowing to G_MAXUINT.
+static guint32
+gst_ml_qnn_get_max_backend_device_id ()
+{
+  guint32 num_cdsp_backends = gst_ml_qnn_get_num_cdsp_backends ();
+
+  return (num_cdsp_backends > 0) ? (num_cdsp_backends - 1) : 0;
+}
+
 static GstCaps *
 gst_ml_qnn_transform_caps (GstBaseTransform * base, GstPadDirection direction,
     GstCaps * caps, GstCaps * filter)
@@ -165,8 +204,15 @@ gst_ml_qnn_transform_caps (GstBaseTransform * base, GstPadDirection direction,
     GST_DEBUG_OBJECT (mlqnn, "ML caps: NULL");
 
   if (filter) {
-    GstCaps *intersection =
-        gst_caps_intersect_full (filter, mlcaps, GST_CAPS_INTERSECT_FIRST);
+    GstCaps *intersection = NULL;
+
+    mlcaps = gst_caps_make_writable (mlcaps);
+
+    // Collapse an array type to a single string type when all entries match.
+    gst_ml_qnn_match_type (mlcaps, filter);
+
+    intersection = gst_caps_intersect_full (filter, mlcaps,
+        GST_CAPS_INTERSECT_FIRST);
     gst_caps_unref (mlcaps);
     mlcaps = intersection;
   }
@@ -205,6 +251,11 @@ gst_ml_qnn_accept_caps (GstBaseTransform * base, GstPadDirection direction,
   }
 
   GST_DEBUG_OBJECT (mlqnn, "ML caps: %" GST_PTR_FORMAT, mlcaps);
+
+  mlcaps = gst_caps_make_writable (mlcaps);
+
+  // Collapse an array type to a single string type when all entries match.
+  gst_ml_qnn_match_type (mlcaps, caps);
 
   if (!gst_caps_can_intersect (caps, mlcaps)) {
     GST_WARNING_OBJECT (base, "Caps can't intersect!");
@@ -428,8 +479,10 @@ gst_ml_qnn_change_state (GstElement * element, GstStateChange transition)
     {
       GstStructure *settings = NULL;
 
-      if (mlqnn->engine)
+      if (mlqnn->engine) {
         gst_ml_qnn_engine_free (mlqnn->engine);
+        mlqnn->engine = NULL;
+      }
 
       settings = gst_structure_new ("ml-engine-settings",
           GST_ML_QNN_ENGINE_OPT_BACKEND, G_TYPE_STRING, mlqnn->backend,
@@ -692,7 +745,7 @@ gst_ml_qnn_class_init (GstMLQnnClass * klass)
           G_PARAM_CONSTRUCT | G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
   g_object_class_install_property (gobject_class, PROP_BACKEND_DEVICE_ID,
       g_param_spec_uint ("backend-device-id", "Backend Device ID",
-          "Backend Device ID", 0, (gst_ml_qnn_get_num_cdsp_backends() - 1),
+          "Backend Device ID", 0, gst_ml_qnn_get_max_backend_device_id (),
           PROP_BACKEND_DEVICE_ID_DEFAULT,
           G_PARAM_CONSTRUCT | G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
   g_object_class_install_property (gobject_class, PROP_TENSORS,
@@ -704,7 +757,14 @@ gst_ml_qnn_class_init (GstMLQnnClass * klass)
   g_object_class_install_property (gobject_class, PROP_BACKEND_OPTIONS,
       g_param_spec_boxed ("backend-options", "Backend Options",
           "Backend specific options, e.g. \"htp,perf-mode=burst\" or "
-          "\"htp,perf-mode=6\" to set the HTP DCVS performance mode.",
+          "\"htp,perf-mode=6\" to set the HTP DCVS performance mode. The "
+          "\"core-id\" field, e.g. \"htp,core-id=1\", selects the core within "
+          "the device chosen by backend-device-id on which to run the "
+          "inference. The core ids are the ones enumerated by the backend for "
+          "that device. Leaving it unset keeps every core of the device "
+          "enabled, which lets backends capable of multi-core execution use "
+          "that path, while setting it forces the single-core execution "
+          "path.",
           GST_TYPE_STRUCTURE,
           G_PARAM_CONSTRUCT | G_PARAM_READWRITE | G_PARAM_STATIC_STRINGS));
   gst_element_class_set_static_metadata (GST_ELEMENT_CLASS (klass),
@@ -738,6 +798,7 @@ gst_ml_qnn_init (GstMLQnn * mlqnn)
   mlqnn->backend = NULL;
   mlqnn->syslib = NULL;
   mlqnn->outputs = NULL;
+  mlqnn->backend_device_id = PROP_BACKEND_DEVICE_ID_DEFAULT;
   mlqnn->backend_options = PROP_BACKEND_OPTIONS_DEFAULT;
 
   g_strlcpy (mlqnn->hw_util, "N/A", sizeof (mlqnn->hw_util));
