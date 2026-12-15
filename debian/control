@@ -30,6 +30,9 @@ Build-Depends:
  libqmmf-dev,
  libyaml-cpp-dev,
  libqimsdk-smartvenc-dev,
+ libtensorflow-lite-qcom-dev,
+ qairt-headers,
+ libfastrpc-dev,
 Standards-Version: 4.6.2
 Homepage: https://github.com/qualcomm/qimsdk
 
@@ -92,6 +95,10 @@ Depends:
  gstreamer1.0-plugins-qimsdk-oss (= ${binary:Version}),
  gstreamer1.0-plugins-qimsdk-camsrc (= ${binary:Version}),
  gstreamer1.0-plugins-qimsdk-smartvencbin (= ${binary:Version}),
+ gstreamer1.0-plugins-qimsdk-mltflite (= ${binary:Version}),
+ gstreamer1.0-plugins-qimsdk-mlsnpe (= ${binary:Version}),
+ gstreamer1.0-plugins-qimsdk-mlqnn (= ${binary:Version}),
+ gstreamer1.0-plugins-qimsdk-mlqairt (= ${binary:Version}),
  ${misc:Depends},
 Description: Complete collection of Qualcomm GStreamer plugins
  This metapackage installs all Qualcomm GStreamer plugins, providing
@@ -245,6 +252,58 @@ Description: GStreamer plugin for ML inference post-processing
  (YOLO, SSD, MobileNet), classification, segmentation, and pose estimation.
  Converts raw model outputs into structured metadata with bounding boxes,
  labels, and confidence scores.
+
+Package: gstreamer1.0-plugins-qimsdk-mlqairt
+Section: contrib/libs
+Architecture: arm64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ qairt-libs,
+Description: GStreamer plugin for ML inference using Qualcomm AI Runtime (QAIRT)
+ Provides the qtimlqairt element for running machine learning inference through
+ the Qualcomm AI Runtime (QAIRT). Accepts preprocessed tensor input and executes
+ neural network models on Qualcomm accelerators, emitting raw output tensors for
+ downstream post-processing.
+
+Package: gstreamer1.0-plugins-qimsdk-mlqnn
+Section: contrib/libs
+Architecture: arm64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ qairt-libs,
+Description: GStreamer plugin for ML inference using the Qualcomm QNN runtime
+ Provides the qtimlqnn element for running machine learning inference through
+ the Qualcomm Neural Network (QNN) runtime. Accepts preprocessed tensor input
+ and executes neural network models on Qualcomm accelerators, emitting raw
+ output tensors for downstream post-processing.
+
+Package: gstreamer1.0-plugins-qimsdk-mlsnpe
+Section: contrib/libs
+Architecture: arm64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ qairt-libs,
+Description: GStreamer plugin for ML inference using the Snapdragon NPE (SNPE)
+ Provides the qtimlsnpe element for running machine learning inference through
+ the Snapdragon Neural Processing Engine (SNPE). Accepts preprocessed tensor
+ input and executes neural network models on Qualcomm accelerators, emitting raw
+ output tensors for downstream post-processing.
+
+Package: gstreamer1.0-plugins-qimsdk-mltflite
+Section: contrib/libs
+Architecture: arm64
+Depends:
+ ${shlibs:Depends},
+ ${misc:Depends},
+ libtensorflow-lite-c-qcom2,
+Description: GStreamer plugin for ML inference using TensorFlow Lite
+ Provides the qtimltflite element for running machine learning inference through
+ the TensorFlow Lite runtime. Accepts preprocessed tensor input and executes
+ tflite models with Qualcomm hardware acceleration where available, emitting raw
+ output tensors for downstream post-processing.
 
 Package: gstreamer1.0-plugins-qimsdk-mlvconverter
 Section: contrib/libs
