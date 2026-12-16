@@ -33,6 +33,7 @@ Build-Depends:
  libtensorflow-lite-qcom-dev,
  qairt-headers,
  libfastrpc-dev,
+ libfastcvopt-dev,
 Standards-Version: 4.6.2
 Homepage: https://github.com/qualcomm/qimsdk
 
