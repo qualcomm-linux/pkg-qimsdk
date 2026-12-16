@@ -1,3 +1,9 @@
+qimsdk (2.1.1-0clo1~bpo13+1) trixie; urgency=medium
+
+  * Rebuild for trixie.
+
+ -- Bala Sai Kosuri <bkosuri@qti.qualcomm.com>  Wed, 16 Dec 2026 22:03:54 +0530
+
 qimsdk (2.1.1-0clo1) forky; urgency=medium
 
   * New upstream release 2.1.1
