@@ -464,6 +464,7 @@ Package: gstreamer1.0-plugins-qimsdk-voverlay
 Section: contrib/libs
 Architecture: arm64
 Depends:
+ fonts-liberation,
  ${shlibs:Depends},
  ${misc:Depends},
 Description: GStreamer plugin for video overlay and graphics rendering
