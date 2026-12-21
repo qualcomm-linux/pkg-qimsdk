@@ -1,3 +1,9 @@
+qimsdk (2.1.1-0clo2) forky; urgency=medium
+
+  * Add fonts-liberation as rtime depends for voverlay
+
+ -- Bala Sai Kosuri <bkosuri@qti.qualcomm.com>  Mon, 21 Dec 2026 16:34:56 +0530
+
 qimsdk (2.1.1-0clo1) forky; urgency=medium
 
   * New upstream release 2.1.1
