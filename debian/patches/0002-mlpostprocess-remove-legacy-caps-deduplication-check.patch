@@ -1,0 +1,51 @@
+From 3c24c12a98e87272071c76e844028c01e59c3a58 Mon Sep 17 00:00:00 2001
+From: Tushar Darote <tdarote@qti.qualcomm.com>
+Date: Thu, 17 Dec 2026 16:47:36 +0530
+Subject: [PATCH] mlpostprocess: remove legacy caps deduplication check
+
+Problem:
+Pipelines using the lite-3dmm module fail with not-negotiated
+when running the facemap_3dmm_quantized.tflite model.
+
+The legacy gst_caps_is_subset_structure_full() check in
+transform_caps() incorrectly treats the single-tensor caps
+structure as a subset of the two-tensor structure when
+dimensions contain ranges or types contain lists.
+
+As a result, the valid single-tensor structure is skipped,
+causing caps negotiation to fail.
+
+Fix:
+Remove the legacy subset check from transform_caps(), as
+the current post-processing templates do not require caps
+deduplication.
+
+This preserves all supported caps structures and fixes
+the negotiation failure.
+
+Change-Id: I6d2cf26ae3972aa2bec88226d48329fce19365d5
+Signed-off-by: Tushar Darote <tdarote@qti.qualcomm.com>
+---
+ gstreamer/gst-plugin-mlpostprocess/mlpostprocess.c | 6 ------
+ 1 file changed, 6 deletions(-)
+
+diff --git a/gstreamer/gst-plugin-mlpostprocess/mlpostprocess.c b/gstreamer/gst-plugin-mlpostprocess/mlpostprocess.c
+index fba3c5a2..f524b88b 100644
+--- a/gstreamer/gst-plugin-mlpostprocess/mlpostprocess.c
++++ b/gstreamer/gst-plugin-mlpostprocess/mlpostprocess.c
+@@ -1272,12 +1272,6 @@ gst_ml_post_process_transform_caps (GstBaseTransform * base,
+             (direction == GST_PAD_SRC) ? "rate" : "framerate", value);
+       }
+ 
+-      // If this is already expressed by the existing caps skip this structure.
+-      if (gst_caps_is_subset_structure_full (result, structure, features)) {
+-        gst_structure_free (structure);
+-        continue;
+-      }
+-
+       gst_caps_append_structure_full (result, structure,
+           gst_caps_features_copy (features));
+     }
+-- 
+2.43.0
+
